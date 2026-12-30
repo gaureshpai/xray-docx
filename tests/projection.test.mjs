@@ -56,9 +56,13 @@ test('unusable internal relationship targets are listed instead of rejecting the
   }
 });
 
-test('a main document relationship that escapes the package is still rejected', async () => {
-  const bytes = await fixture(async zip => zip.file('_rels/.rels',(await zip.file('_rels/.rels').async('string')).replace('Target="word/document.xml"','Target="../word/document.xml"')));
-  await assert.rejects(new DocxRaySDK().inspect(bytes),/main document/i);
-  const cli = pythonRunner.spawnPythonSync(['-c','import sys; from xray_docx.service import inspect_docx; inspect_docx(sys.stdin.buffer.read())'],{input:bytes});
-  assert.match(cli.stderr.toString(),/DocxError: Package does not contain its main office document/);
+test('a main document relationship that escapes the package is rejected in any order', async () => {
+  const valid = /<Relationship [^>]*Target="word\/document.xml"[^>]*>/;
+  const orders = [(bad) => bad, (bad,good) => bad+good, (bad,good) => good+bad];
+  for (const order of orders) {
+    const bytes = await fixture(async zip => zip.file('_rels/.rels',(await zip.file('_rels/.rels').async('string')).replace(valid,good=>order(good.replace('word/document.xml','../escape.xml').replace(/Id="[^"]*"/,'Id="bad"'),good))));
+    await assert.rejects(new DocxRaySDK().inspect(bytes),/main document relationship target is invalid/);
+    const cli = pythonRunner.spawnPythonSync(['-c','import sys; from xray_docx.service import inspect_docx; inspect_docx(sys.stdin.buffer.read())'],{input:bytes});
+    assert.match(cli.stderr.toString(),/DocxError: The main document relationship target is invalid/);
+  }
 });

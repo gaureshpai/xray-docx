@@ -9,12 +9,14 @@ let operationVersion = 0;
 let snippetVersion = 0;
 let sampleController = null;
 const MAX_FORMAT_DEPTH = 200;
+// Browser-generated error elements: Chromium and WebKit, then Firefox.
+const PARSER_ERROR_NAMESPACES = ['http://www.w3.org/1999/xhtml', 'http://www.mozilla.org/newlayout/xml/parsererror.xml'];
 function prettyXml(source) {
   if (/<!DOCTYPE|<!ENTITY/i.test(source)) return source;
   const document = new DOMParser().parseFromString(source, 'application/xml');
   const root = document.documentElement;
   // Chromium keeps the parsed prefix and nests its error element inside it.
-  if (!root || document.getElementsByTagNameNS('*', 'parsererror').length) return source;
+  if (!root || PARSER_ERROR_NAMESPACES.some(namespace => document.getElementsByTagNameNS(namespace, 'parsererror').length)) return source;
   const serializer = new XMLSerializer();
   const indent = depth => '  '.repeat(depth);
   const escapeAttribute = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('\t', '&#9;').replaceAll('\n', '&#10;').replaceAll('\r', '&#13;');
@@ -34,7 +36,7 @@ function prettyXml(source) {
     const content = children.filter(child => !(child.nodeType === 3 && !child.nodeValue.trim())).map(child => child.nodeType === 1 ? format(child, depth + 1) : `${indent(depth + 1)}${serializer.serializeToString(child)}`);
     return `${indent(depth)}<${element.nodeName}${attributes}>\n${content.join('\n')}\n${indent(depth)}</${element.nodeName}>`;
   }
-  const declaration = source.match(/^\s*(<\?xml\b[^?]*\?>)/i)?.[1];
+  const declaration = source.match(/^\s*(<\?xml\s[^?]*\?>)/i)?.[1];
   try {
     // Comments and processing instructions can sit beside the root element.
     const body = [...document.childNodes].map(node => node === root ? format(root) : serializer.serializeToString(node));

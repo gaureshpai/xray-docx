@@ -259,6 +259,19 @@ test('formatted XML keeps comments and instructions outside the root element', a
     assert.equal(shown, '<?xml version="1.0"?>\n<!--before-->\n<?app data?>\n<root a="1&#10;2">\n  <child/>\n</root>\n<!--after-->');
   } finally {ui.close();}
 });
+test('a leading stylesheet instruction is shown once', async () => {
+  const ui = app();
+  try {
+    const shown = await openPart(ui, 'customXml/item9.xml', '<?xml-stylesheet href="view.xsl"?><root><child/></root>');
+    assert.equal(shown, '<?xml-stylesheet href="view.xsl"?>\n<root>\n  <child/>\n</root>');
+  } finally {ui.close();}
+});
+test('valid XML with its own parsererror element is still formatted', async () => {
+  const ui = app();
+  try {
+    assert.equal(await openPart(ui, 'customXml/item9.xml', '<root><parsererror/></root>'), '<root>\n  <parsererror/>\n</root>');
+  } finally {ui.close();}
+});
 test('deeply nested XML is shown as source instead of failing the inspection', async () => {
   const ui = app();
   try {

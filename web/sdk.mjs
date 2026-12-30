@@ -193,6 +193,7 @@ export class DocxRaySDK {
         const relation = {source, target, external, resolved, id:item.getAttribute('Id'), type:item.getAttribute('Type').split('/').pop(), exists:external ? null : Boolean(resolved && archive.file(resolved))};
         relationships.push(relation);
         if (source === '/' && OFFICE_DOCUMENT.has(item.getAttribute('Type')) && !external) {
+          if (!resolved) throw new Error('The main document relationship target is invalid.');
           if (mainPart) throw new Error('Multiple main document relationships.');
           mainPart = resolved;
         }

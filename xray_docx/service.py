@@ -400,6 +400,8 @@ def _inspect(data, filename, limits):
                 }
                 relationships.append(item)
                 if source == "/" and rel.get("Type") in OFFICE_DOCUMENT and not external:
+                    if resolved is None:
+                        raise DocxError("The main document relationship target is invalid.")
                     if main_path:
                         raise DocxError("Multiple main document relationships.")
                     main_path = resolved
@@ -512,7 +514,8 @@ def _inspect(data, filename, limits):
             ],
             "warnings": warnings,
         }
-        if len(json.dumps(result, ensure_ascii=False).encode()) > limits.response_bytes:
+        # Undecodable filename bytes arrive as surrogates, which strict UTF-8 refuses.
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")) > limits.response_bytes:
             raise DocxError("Inspection result exceeds the response limit.")
         return result
 

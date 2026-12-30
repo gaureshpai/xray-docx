@@ -30,7 +30,7 @@ def with_document(xml):
 
 class RobustnessTests(unittest.TestCase):
     def cli(self, *args, encoding="cp1252"):
-        env = {**os.environ, "PYTHONIOENCODING": encoding, "PYTHONUTF8": "0"}
+        env = {**os.environ, "PYTHONIOENCODING": encoding}
         return subprocess.run([sys.executable, "-m", "xray_docx", *args], cwd=ROOT, env=env, capture_output=True)
 
     def test_corrupt_central_directory_offset_is_a_document_error(self):
@@ -47,6 +47,7 @@ class RobustnessTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("ಕನ್ನಡ", run.stdout.decode("utf-8"))
 
+    @unittest.skipIf(sys.getfilesystemencoding() == "ascii", "The file system encoding cannot name the fixture.")
     def test_unicode_filename_does_not_crash_summary(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ಕನ್ನಡ.docx"
@@ -54,6 +55,11 @@ class RobustnessTests(unittest.TestCase):
             run = self.cli(str(path))
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn(b"paragraphs:", run.stdout)
+
+    def test_undecodable_filename_is_not_reported_as_a_corrupt_archive(self):
+        # Python represents such bytes as lone surrogates.
+        result = inspect_docx(SAMPLE, "report-\udce0.docx")
+        self.assertEqual(result["filename"], "report-\udce0.docx")
 
     def test_view_options_conflict_and_version(self):
         self.assertEqual(self.cli("public/sample.docx", "--json", "--part", "word/document.xml").returncode, 2)

@@ -12,25 +12,27 @@ No fixed website cap is imposed on file size, expanded size, entry count, or res
 
 ## What is preserved
 
-The paragraph projection retains tabs and line breaks and omits deleted/moved-from text. Reviews retain source order within each part and label their original package path. Comment parts are discovered by content types and relationships; common revision records are inspected across WordprocessingML parts, including headers and footers. Raw XML remains the complete source for markup beyond the parsed review records.
+The paragraph projection retains tabs and line breaks and omits deleted/moved-from text. Tab stop definitions are not text. When `mc:AlternateContent` has a `mc:Choice`, its `mc:Fallback` duplicate is left blank in current text; its paragraph index and raw snippet remain available. Reviews retain source order within each part and label their original package path. Comment parts are discovered by content types and relationships; common revision records are inspected across WordprocessingML parts, including headers and footers. Raw XML remains the complete source for markup beyond the parsed review records.
 
 Required package/main XML is rejected when parsing reports malformed markup or forbidden literal control characters. Optional review parts that cannot be parsed are listed in warnings; their raw source and original download/export bytes remain available.
 
 XML traversal pushes children individually, and large UI collections are assembled in document fragments. This avoids JavaScript's function-argument ceiling when a document contains many sibling runs, paragraphs, or review records. Device memory still determines practical capacity.
 
-Raw parts display decoded XML formatted for readability. Original downloads and XML ZIP exports retain source part bytes. Binary parts have a 512-byte hex preview and a full original download. The XML ZIP excludes binary files by design.
+Raw parts display decoded XML formatted for readability. XML that is malformed or nested deeper than 200 levels is shown as its unformatted source. Original downloads and XML ZIP exports retain source part bytes. Binary parts have a 512-byte hex preview and a full original download. The XML ZIP excludes binary files by design.
 
 UTF-8, browser-supported declared encodings, UTF-16, and BOM-marked UTF-32 are decoded. An undecodable part remains available as bytes and hex. Paragraph and review snippets are reserialized and can have different namespace formatting.
 
 The explorer includes XML parts identified by filename or package content type: document, styles, numbering, settings, comments, footnotes, endnotes, headers, footers, metadata, custom XML, and relationship files when present. There is no single XML file containing every DOCX component.
 
-Reviews parses comment elements from matching comment parts and common revision types in the main document: insertion, deletion, move-from, move-to, and selected formatting changes. It is not a complete semantic Word review renderer. Extended comment/threading metadata and revisions in other parts remain available in Raw parts.
+Reviews parses comment elements from matching comment parts and common revision types across WordprocessingML parts: insertion, deletion, move-from, move-to, and selected formatting changes. It is not a complete semantic Word review renderer. Extended comment/threading metadata remains available in Raw parts.
 
 The text projection omits deleted text, including nested text-box paragraphs with deleted/moved-from ancestors. Their paragraph indices and raw snippets remain available. Direct tracked row/cell deletions also omit their contents from current text; the deletion review record projects the removed row/cell text. Historical property snapshots and deleted paragraph-mark properties do not hide surviving text. Reviews preserve paragraph boundaries and blank paragraphs; each card can open its original source part. Reviews and Raw parts expose deletion markup. Layout, fields, numbering, merged tables, drawings, and pagination are not rendered as Word renders them.
 
-JSZip verifies entry CRCs. Encrypted, unsupported ZIP variants and macro-enabled/legacy document formats are rejected. External relationships are never fetched. DTD/entity declarations are never parsed; affected parts remain available as raw XML or original bytes.
+JSZip verifies entry CRCs. Encrypted, unsupported ZIP variants and macro-enabled/legacy document formats are rejected. External relationships are never fetched. An internal relationship target that is missing or cannot name a package part is listed with a warning and never followed. DTD/entity declarations are never parsed; affected parts remain available as raw XML or original bytes.
 
 ## CLI
+
+`--part` output is UTF-8 when redirected. `--json` and `--part` cannot be combined.
 
 The CLI validates original ZIP entry names before Python can truncate them at a null byte. It checks every stored/DEFLATE stream's actual size, local header, CRC and completion before JSON output or XML export. DEFLATE output is bounded to chunks of at most 1 MiB, so forged prefix-size/CRC pairs cannot hide trailing decompressed content. Binary contents are not retained in inspection JSON. Malformed streams and local filename encodings return a document error.
 
@@ -47,7 +49,3 @@ Python 3.12+, no production dependencies. `xray_docx/service.py` performs bounde
 ## Deploy and metadata
 
 Vercel: framework Other, build `npm run build`, output `public/`. No server, queue, environment variables, or migration. Source repository privacy and hosted-site access are separate settings.
-
-The connection returned 403 Forbidden for the intended Vercel scope during this session; a live deployment has not been verified. The GitHub plugin cannot edit About metadata. The optional `bash scripts/configure_repo.sh <verified-live-url>` uses your authenticated GitHub CLI to apply prepared description, topics, and website URL.
-
-There is no script here that resets ChatGPT usage limits or restarts this chat agent.

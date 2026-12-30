@@ -21,6 +21,7 @@ REL_NAMESPACES = {
     "http://schemas.openxmlformats.org/package/2006/relationships",
     "http://purl.oclc.org/ooxml/package/relationships",
 }
+MC_NAMESPACE = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 CONTENT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 DOC_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
@@ -51,6 +52,23 @@ REVISION_TYPES = {
     "customXmlMoveToRangeStart",
 }
 
+# ElementTree otherwise rewrites snippets with generated ns0/ns1 prefixes.
+for _prefix, _uri in {
+    "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "mc": MC_NAMESPACE,
+    "m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "wps": "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
+    "w15": "http://schemas.microsoft.com/office/word/2012/wordml",
+    "v": "urn:schemas-microsoft-com:vml",
+    "o": "urn:schemas-microsoft-com:office:office",
+}.items():
+    ET.register_namespace(_prefix, _uri)
+
 
 def media_type(value):
     return (value or "").split(";", 1)[0].strip().lower()
@@ -72,6 +90,31 @@ def removed_container(node, cache):
             properties is not None and properties.find(prefix + ("del" if name == "tr" else "cellDel")) is not None
         )
     return cache[node]
+
+
+def current_children(node):
+    """Skip mc:Fallback when mc:Choice already holds the same content."""
+    if node.tag == f"{{{MC_NAMESPACE}}}AlternateContent" and node.find(f"{{{MC_NAMESPACE}}}Choice") is not None:
+        return [child for child in node if child.tag != f"{{{MC_NAMESPACE}}}Fallback"]
+    return node
+
+
+def superseded_fallback(node, parents):
+    parent = parents.get(node)
+    return (
+        node.tag == f"{{{MC_NAMESPACE}}}Fallback"
+        and parent is not None
+        and parent.find(f"{{{MC_NAMESPACE}}}Choice") is not None
+    )
+
+
+def snippet(node):
+    """Serialize one element without the text that follows it in its parent."""
+    tail, node.tail = node.tail, None
+    try:
+        return ET.tostring(node, encoding="unicode")
+    finally:
+        node.tail = tail
 
 
 def review_text_root(node, parents):
@@ -98,6 +141,9 @@ def text_projection(root, *, removed=False, nested_paragraphs=True, removal_cach
             continue
         if not nested_paragraphs and node is not root and name == "p":
             continue
+        # w:tabs defines tab stops; only w:tab inside a run is a character.
+        if name == "tabs":
+            continue
         if nested_paragraphs and name == "p":
             if paragraphs:
                 chunks.append("\n")
@@ -105,7 +151,7 @@ def text_projection(root, *, removed=False, nested_paragraphs=True, removal_cach
         if name == "t" or (removed and name == "delText"):
             chunks.append("".join(node.itertext()))
             continue
-        if name == "tab":
+        if name in {"tab", "ptab"}:
             chunks.append("\t")
         if name in {"br", "cr"}:
             chunks.append("\n")
@@ -113,7 +159,7 @@ def text_projection(root, *, removed=False, nested_paragraphs=True, removal_cach
             chunks.append("\u2011")
         if name == "softHyphen":
             chunks.append("\u00ad")
-        stack.extend(reversed(node))
+        stack.extend(reversed(current_children(node)))
     return "".join(chunks)
 
 
@@ -159,6 +205,17 @@ def safe_path(name):
     return path
 
 
+def resolve_target(source, target):
+    """Resolve an internal target, or None when it cannot name a package part."""
+    base = "" if source == "/" or target.startswith("/") else posixpath.dirname(source)
+    resolved = posixpath.normpath(posixpath.join(base, target.lstrip("/")))
+    try:
+        safe_path(resolved)
+    except DocxError:
+        return None
+    return resolved
+
+
 def inspect_docx(data, filename="document.docx", limits=DEFAULT_LIMITS):
     if not data or len(data) > limits.input_bytes:
         raise DocxError(f"Document must be between 1 and {limits.input_bytes:,} bytes.")
@@ -168,7 +225,15 @@ def inspect_docx(data, filename="document.docx", limits=DEFAULT_LIMITS):
         return _inspect(data, filename, limits)
     except DocxError:
         raise
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError, OSError, zlib.error, UnicodeError) as exc:
+    except (
+        zipfile.BadZipFile,
+        RuntimeError,  # Includes NotImplementedError.
+        EOFError,
+        OSError,
+        ValueError,  # Includes UnicodeError; zipfile raises it for corrupt offsets.
+        struct.error,
+        zlib.error,
+    ) as exc:
         raise DocxError("Invalid, encrypted, corrupt, or unsupported ZIP archive.") from exc
 
 
@@ -323,18 +388,7 @@ def _inspect(data, filename, limits):
                     continue
                 target = rel.get("Target", "")
                 external = rel.get("TargetMode") == "External"
-                resolved = (
-                    None
-                    if external
-                    else posixpath.normpath(
-                        posixpath.join(
-                            "" if source == "/" or target.startswith("/") else posixpath.dirname(source),
-                            target.lstrip("/"),
-                        )
-                    )
-                )
-                if not external:
-                    safe_path(resolved)
+                resolved = None if external else resolve_target(source, target)
                 item = {
                     "source": source,
                     "id": rel.get("Id"),
@@ -346,6 +400,8 @@ def _inspect(data, filename, limits):
                 }
                 relationships.append(item)
                 if source == "/" and rel.get("Type") in OFFICE_DOCUMENT and not external:
+                    if resolved is None:
+                        raise DocxError("The main document relationship target is invalid.")
                     if main_path:
                         raise DocxError("Multiple main document relationships.")
                     main_path = resolved
@@ -368,12 +424,16 @@ def _inspect(data, filename, limits):
             ancestor = parents.get(paragraph)
             removed = False
             while ancestor is not None:
-                if word_name(ancestor) in {"del", "moveFrom"} or removed_container(ancestor, removal_cache):
+                if (
+                    word_name(ancestor) in {"del", "moveFrom"}
+                    or removed_container(ancestor, removal_cache)
+                    or superseded_fallback(ancestor, parents)
+                ):
                     removed = True
                     break
                 ancestor = parents.get(ancestor)
             text = "" if removed else text_projection(paragraph, nested_paragraphs=False, removal_cache=removal_cache)
-            paragraphs.append({"index": index, "text": text, "xml": ET.tostring(paragraph, encoding="unicode")})
+            paragraphs.append({"index": index, "text": text, "xml": snippet(paragraph)})
         comments, revisions = [], []
         comment_targets = {r["resolved"] for r in relationships if not r["external"] and r["type"] == "comments"}
         for part in parts:
@@ -401,7 +461,7 @@ def _inspect(data, filename, limits):
                         removed=kind in {"del", "moveFrom", "cellDel"},
                         removal_cache=removal_cache,
                     ),
-                    "xml": ET.tostring(node, encoding="unicode"),
+                    "xml": snippet(node),
                 }
                 if kind == "comment":
                     comments.append(record)
@@ -414,7 +474,7 @@ def _inspect(data, filename, limits):
         if any(r["external"] for r in relationships):
             warnings.append("External relationships are listed only; no links are fetched.")
         if any(r["exists"] is False for r in relationships):
-            warnings.append("Some internal relationship targets are missing from the archive.")
+            warnings.append("Some internal relationship targets are invalid or missing from the archive.")
         result = {
             "filename": PurePosixPath(filename.replace("\\", "/")).name,
             "mainPart": main_path,
@@ -454,8 +514,9 @@ def _inspect(data, filename, limits):
             ],
             "warnings": warnings,
         }
-        if len(json.dumps(result, ensure_ascii=False).encode()) > limits.response_bytes:
-            raise DocxError("Inspection result exceeds the response limit. Use the CLI for this document.")
+        # Undecodable filename bytes arrive as surrogates, which strict UTF-8 refuses.
+        if len(json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")) > limits.response_bytes:
+            raise DocxError("Inspection result exceeds the response limit.")
         return result
 
 

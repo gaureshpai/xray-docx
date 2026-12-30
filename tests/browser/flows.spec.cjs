@@ -58,7 +58,7 @@ test('reviews, original single-part bytes and complete XML bundle stay local', a
   const networkRequests = requests.filter(request => new URL(request.url).protocol !== 'blob:');
   expect(networkRequests.filter(request => {
     const url = new URL(request.url);
-    return request.method !== 'GET' || url.origin !== 'http://127.0.0.1:8123' || !['/worker.js','/favicon.ico'].includes(url.pathname);
+    return request.method !== 'GET' || url.origin !== 'http://127.0.0.1:8123' || !['/worker.js','/favicon.ico','/favicon.svg','/favicon-32.png'].includes(url.pathname);
   })).toEqual([]);
 });
 
@@ -224,4 +224,34 @@ test('deleted table rows and cells stay in reviews while mapping and exports ret
   const bundle = await JSZip.loadAsync((await download(page,'#export')).bytes);
   expect(await bundle.file('word/comments.xml').async('nodebuffer')).toEqual(await original.file('word/comments.xml').async('nodebuffer'));
   expect(await bundle.file('word/header1.xml').async('nodebuffer')).toEqual(await original.file('word/header1.xml').async('nodebuffer'));
+});
+
+test('malformed optional XML shows its complete source', async ({page}) => {
+  const zip = await JSZip.loadAsync(sample);
+  const source = '<root><first/><second></root>';
+  zip.file('customXml/item9.xml', source);
+  await upload(page, await zip.generateAsync({type:'nodebuffer'}));
+  await page.locator('#filter').fill('item9.xml');
+  await page.locator('#parts button').click();
+  await expect(page.locator('#download')).toBeEnabled();
+  expect(await page.locator('#xml').textContent()).toBe(source);
+});
+
+test('keyboard focus is visible on the file chooser and stray drops keep the document open', async ({page}) => {
+  await upload(page);
+  const outline = () => page.locator('label[for=file]').evaluate(node => getComputedStyle(node).outlineStyle);
+  expect(await outline()).toBe('none');
+  await page.locator('#sample').focus();
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.locator('#file')).toBeFocused();
+  expect(await outline()).toBe('solid');
+  const prevented = await page.evaluate(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['x'], 'stray.txt'));
+    const event = new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer});
+    document.querySelector('footer').dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
+  await expect(page.locator('#workspace')).toBeVisible();
 });

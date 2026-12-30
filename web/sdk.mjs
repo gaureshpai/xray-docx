@@ -4,6 +4,7 @@ import {DOMParser, XMLSerializer} from '@xmldom/xmldom';
 import {loadArchive} from './archive.mjs';
 
 const WORD = new Set(['http://schemas.openxmlformats.org/wordprocessingml/2006/main','http://purl.oclc.org/ooxml/wordprocessingml/main']);
+const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
 const CONTENT = 'http://schemas.openxmlformats.org/package/2006/content-types';
 const REL = new Set(['http://schemas.openxmlformats.org/package/2006/relationships','http://purl.oclc.org/ooxml/package/relationships']);
 const OFFICE_DOCUMENT = new Set(['http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument','http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument']);
@@ -28,6 +29,10 @@ function wordChild(node, name) {
     if (child.namespaceURI === node.namespaceURI && child.localName === name) return child;
   }
 }
+// mc:Fallback repeats the content of mc:Choice for older consumers.
+function supersededFallback(node) {
+  return node.namespaceURI === MC && node.localName === 'Fallback' && node.parentNode?.nodeType === 1 && Boolean(wordChild(node.parentNode, 'Choice'));
+}
 function removedContainer(node) {
   if (!WORD.has(node.namespaceURI) || !['tr','tc'].includes(node.localName)) return false;
   if (removedContainers.has(node)) return removedContainers.get(node);
@@ -48,20 +53,22 @@ function textProjection(root, {removed=false, nestedParagraphs=true} = {}) {
   // A paragraph discovered independently can still belong to a removed drawing.
   if (!removed && !nestedParagraphs) {
     for (let parent = root.parentNode; parent; parent = parent.parentNode) {
-      if ((WORD.has(parent.namespaceURI) && ['del','moveFrom'].includes(parent.localName)) || removedContainer(parent)) return '';
+      if ((WORD.has(parent.namespaceURI) && ['del','moveFrom'].includes(parent.localName)) || removedContainer(parent) || supersededFallback(parent)) return '';
     }
   }
   const chunks = [], stack = [root];
   let paragraphCount = 0;
   while (stack.length) {
     const node = stack.pop();
-    if (node.nodeType !== 1) continue;
+    if (node.nodeType !== 1 || (node !== root && supersededFallback(node))) continue;
     if (WORD.has(node.namespaceURI)) {
       if (!removed && (['del','moveFrom'].includes(node.localName) || removedContainer(node))) continue;
       if (!nestedParagraphs && node !== root && node.localName === 'p') continue;
+      // w:tabs defines tab stops; only w:tab inside a run is a character.
+      if (node.localName === 'tabs') continue;
       if (nestedParagraphs && node.localName === 'p' && paragraphCount++) chunks.push('\n');
       if (node.localName === 't' || (removed && node.localName === 'delText')) {chunks.push(node.textContent); continue;}
-      if (node.localName === 'tab') chunks.push('\t');
+      if (['tab','ptab'].includes(node.localName)) chunks.push('\t');
       if (['br','cr'].includes(node.localName)) chunks.push('\n');
       if (node.localName === 'noBreakHyphen') chunks.push('\u2011');
       if (node.localName === 'softHyphen') chunks.push('\u00ad');
@@ -70,14 +77,16 @@ function textProjection(root, {removed=false, nestedParagraphs=true} = {}) {
   }
   return chunks.join('');
 }
+/** Resolve an internal target, or null when it cannot name a package part. */
 const normalize = value => {
+  if (/[\\\u0000:]/u.test(value)) return null;
   const parts = [];
   for (const part of value.split('/')) {
     if (!part || part === '.') continue;
-    if (part === '..') {if (!parts.length) throw new Error('Relationship escapes the package.'); parts.pop();}
+    if (part === '..') {if (!parts.length) return null; parts.pop();}
     else parts.push(part);
   }
-  return parts.join('/');
+  return parts.join('/') || null;
 };
 function decode(bytes) {
   let encoding = 'utf-8';
@@ -181,9 +190,10 @@ export class DocxRaySDK {
         const base = source === '/' || target.startsWith('/') ? '' : source.slice(0, source.lastIndexOf('/') + 1);
         let resolved = null;
         if (!external) resolved = normalize(base + target);
-        const relation = {source, target, external, resolved, id:item.getAttribute('Id'), type:item.getAttribute('Type').split('/').pop(), exists:external ? null : Boolean(archive.file(resolved))};
+        const relation = {source, target, external, resolved, id:item.getAttribute('Id'), type:item.getAttribute('Type').split('/').pop(), exists:external ? null : Boolean(resolved && archive.file(resolved))};
         relationships.push(relation);
         if (source === '/' && OFFICE_DOCUMENT.has(item.getAttribute('Type')) && !external) {
+          if (!resolved) throw new Error('The main document relationship target is invalid.');
           if (mainPart) throw new Error('Multiple main document relationships.');
           mainPart = resolved;
         }
@@ -225,6 +235,7 @@ export class DocxRaySDK {
       } catch (error) {warnings.push(`${part.path}: ${error.message}`);}
     }
     warnings.push('The text view is a projection, not a Word layout renderer. Deleted text appears under Reviews and Raw XML.', 'Paragraph and review snippets are reserialized. Raw XML and downloads retain the original part contents.', 'No application file-size cap. Available browser memory and ZIP/encoding support set practical limits.');
+    if (relationships.some(rel => rel.exists === false)) warnings.push('Some internal relationship targets are invalid or missing from the archive.');
     if (relationships.some(rel => rel.external)) warnings.push('External relationships are displayed only, never fetched.');
     this.archive = archive; this.parts = parts; this.paragraphNodes = paragraphNodes;
     return {filename, mainPart, compressedBytes:bytes.length, expandedBytes:parts.reduce((sum, part) => sum + part.bytes,0), parts, relationships, paragraphs, revisions, comments, warnings,

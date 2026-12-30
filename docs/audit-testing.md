@@ -1,6 +1,6 @@
-# Test the audit changes
+# Manual test checklist
 
-The audit changes are consolidated in PR #5 for `main`. It covers package validation, review extraction, browser recovery, XML validation, archive fidelity, and large-document handling. Check PR #5's latest Actions results for the tested commit.
+Covers package validation, review extraction, browser recovery, XML validation, archive fidelity, and large-document handling.
 
 ## Open the website
 
@@ -40,7 +40,7 @@ npm run test:e2e
 
 CI serves the built app with the configured hosting security headers. Its `browser-test-results` artifact contains synthetic screenshots and traces for failed cases.
 
-The website remains client-only. These changes require no database migration, conversion server, or application secrets. Use `main` after PR #5 is merged. No hosted preview URL is claimed.
+The website remains client-only.
 
 ## Check CLI reviews
 

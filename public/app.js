@@ -8,15 +8,20 @@ let replayTimers = [];
 let operationVersion = 0;
 let snippetVersion = 0;
 let sampleController = null;
+const MAX_FORMAT_DEPTH = 200;
+// Browser-generated error elements: Chromium and WebKit, then Firefox.
+const PARSER_ERROR_NAMESPACES = ['http://www.w3.org/1999/xhtml', 'http://www.mozilla.org/newlayout/xml/parsererror.xml'];
 function prettyXml(source) {
   if (/<!DOCTYPE|<!ENTITY/i.test(source)) return source;
   const document = new DOMParser().parseFromString(source, 'application/xml');
   const root = document.documentElement;
-  if (!root || root.localName === 'parsererror') return source;
+  // Chromium keeps the parsed prefix and nests its error element inside it.
+  if (!root || PARSER_ERROR_NAMESPACES.some(namespace => document.getElementsByTagNameNS(namespace, 'parsererror').length)) return source;
   const serializer = new XMLSerializer();
   const indent = depth => '  '.repeat(depth);
-  const escapeAttribute = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  const escapeAttribute = value => value.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('\t', '&#9;').replaceAll('\n', '&#10;').replaceAll('\r', '&#13;');
   function format(element, depth=0) {
+    if (depth > MAX_FORMAT_DEPTH) throw new RangeError('Too deeply nested to format.');
     const children = [...element.childNodes];
     const elementChildren = children.some(child => child.nodeType === 1);
     if (!elementChildren) {
@@ -31,8 +36,15 @@ function prettyXml(source) {
     const content = children.filter(child => !(child.nodeType === 3 && !child.nodeValue.trim())).map(child => child.nodeType === 1 ? format(child, depth + 1) : `${indent(depth + 1)}${serializer.serializeToString(child)}`);
     return `${indent(depth)}<${element.nodeName}${attributes}>\n${content.join('\n')}\n${indent(depth)}</${element.nodeName}>`;
   }
-  const declaration = source.match(/^\s*(<\?xml\b[^?]*\?>)/i)?.[1];
-  return `${declaration ? `${declaration}\n` : ''}${format(root)}`;
+  const declaration = source.match(/^\s*(<\?xml\s[^?]*\?>)/i)?.[1];
+  try {
+    // Comments and processing instructions can sit beside the root element.
+    const body = [...document.childNodes].map(node => node === root ? format(root) : serializer.serializeToString(node));
+    return [...(declaration ? [declaration] : []), ...body].join('\n');
+  } catch (error) {
+    if (error instanceof RangeError || error.name === 'RangeError') return source;
+    throw error;
+  }
 }
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -155,12 +167,14 @@ async function render(version) {
   }));
   replaceContents('paragraphs', documentResult.paragraphs.map(paragraph => {
     const button = element('button', paragraph.text || '(empty paragraph)');
+    button.setAttribute('aria-pressed', 'false');
     button.disabled = busy;
     button.addEventListener('click', async () => {
       if (busy) return;
       const snippet = ++snippetVersion;
-      for (const child of $('paragraphs').children) child.classList.remove('selected');
+      for (const child of $('paragraphs').querySelectorAll('.selected')) {child.classList.remove('selected'); child.setAttribute('aria-pressed', 'false');}
       button.classList.add('selected');
+      button.setAttribute('aria-pressed', 'true');
       try {
         const xml = await sdk.call('paragraph', {index:paragraph.index});
         if (snippet === snippetVersion && renderedDocument === documentResult) $('snippet').textContent = xml;
@@ -172,7 +186,7 @@ async function render(version) {
   replaceContents('relations', documentResult.relationships.map(rel => {
     const card = element('div', undefined, 'relationship');
     card.append(element('strong', `${rel.type} · ${rel.id}`), element('div', `${rel.source} → ${rel.target}`),
-      element('span', rel.external ? 'External reference · not fetched' : rel.exists ? `Resolved: ${rel.resolved}` : `Missing: ${rel.resolved}`));
+      element('span', rel.external ? 'External reference · not fetched' : rel.exists ? `Resolved: ${rel.resolved}` : rel.resolved ? `Missing: ${rel.resolved}` : 'Invalid target · does not name a package part'));
     return card;
   }));
   replaceContents('warnings', documentResult.warnings.map(warning => element('li', warning)));
@@ -268,8 +282,15 @@ tabs.forEach((tab, index) => {
 });
 showTab('raw');
 for (const name of ['dragenter','dragover']) $('dropzone').addEventListener(name, event => {event.preventDefault(); $('dropzone').classList.add('drag');});
-for (const name of ['dragleave','drop']) $('dropzone').addEventListener(name, event => {event.preventDefault(); $('dropzone').classList.remove('drag');});
-$('dropzone').addEventListener('drop', event => {const file = event.dataTransfer.files[0]; if (file) inspect(file);});
+$('dropzone').addEventListener('dragleave', event => {if (!$('dropzone').contains(event.relatedTarget)) $('dropzone').classList.remove('drag');});
+$('dropzone').addEventListener('drop', event => {
+  event.preventDefault();
+  $('dropzone').classList.remove('drag');
+  const file = event.dataTransfer.files[0];
+  if (file) inspect(file);
+});
+// A near miss must not navigate away from the open document.
+for (const name of ['dragover','drop']) window.addEventListener(name, event => {if ([...event.dataTransfer?.types ?? []].includes('Files')) event.preventDefault();});
 
 $('cancel').addEventListener('click', () => {
   ++operationVersion; ++selectionVersion; ++snippetVersion;

@@ -241,3 +241,41 @@ test('many-paragraph inspection renders every mapping without an argument-count 
     await until(() => ui.$('snippet').textContent.includes('Final paragraph'));
   } finally {ui.close();}
 });
+
+async function openPart(ui, path, xml) {
+  const zip = await JSZip.loadAsync(fs.readFileSync('public/sample.docx'));
+  zip.file(path, xml);
+  ui.upload(await zip.generateAsync({type:'uint8array'}));
+  await until(() => ui.$('status').textContent.startsWith('Inspected') || ui.$('status').classList.contains('error'), 20000);
+  assert.match(ui.$('status').textContent, /^Inspected/);
+  [...ui.$('parts').querySelectorAll('button')].find(button => button.textContent.startsWith(path)).click();
+  await until(() => !ui.$('download').disabled);
+  return ui.$('xml').textContent;
+}
+test('formatted XML keeps comments and instructions outside the root element', async () => {
+  const ui = app();
+  try {
+    const shown = await openPart(ui, 'customXml/item9.xml', '<?xml version="1.0"?><!--before--><?app data?><root a="1&#10;2"><child/></root><!--after-->');
+    assert.equal(shown, '<?xml version="1.0"?>\n<!--before-->\n<?app data?>\n<root a="1&#10;2">\n  <child/>\n</root>\n<!--after-->');
+  } finally {ui.close();}
+});
+test('a leading stylesheet instruction is shown once', async () => {
+  const ui = app();
+  try {
+    const shown = await openPart(ui, 'customXml/item9.xml', '<?xml-stylesheet href="view.xsl"?><root><child/></root>');
+    assert.equal(shown, '<?xml-stylesheet href="view.xsl"?>\n<root>\n  <child/>\n</root>');
+  } finally {ui.close();}
+});
+test('valid XML with its own parsererror element is still formatted', async () => {
+  const ui = app();
+  try {
+    assert.equal(await openPart(ui, 'customXml/item9.xml', '<root><parsererror/></root>'), '<root>\n  <parsererror/>\n</root>');
+  } finally {ui.close();}
+});
+test('deeply nested XML is shown as source instead of failing the inspection', async () => {
+  const ui = app();
+  try {
+    const source = `<root>${'<a>'.repeat(3000)}${'</a>'.repeat(3000)}</root>`;
+    assert.equal(await openPart(ui, 'customXml/item9.xml', source), source);
+  } finally {ui.close();}
+});

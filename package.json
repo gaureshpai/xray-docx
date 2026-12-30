@@ -1,7 +1,7 @@
 {
   "name": "xray-docx",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Look inside Word documents: client-only XML explorer, comments and tracked changes, and an offline Python CLI.",
   "scripts": {
     "build": "node scripts/build-web.mjs",
